@@ -1,6 +1,6 @@
 # API Reference
 
-Complete reference for the StockIntel Trading API WebSocket protocol.
+Reference for the StockIntel Trading API WebSocket protocol. Message fields and enum values are defined in [capri.proto](capri.proto); this page explains command usage and observable behavior.
 
 ---
 
@@ -36,7 +36,7 @@ Sec-WebSocket-Protocol: capri.v1
 | Valid token, token service reachable | `101 Switching Protocols` |
 | Missing, malformed, unknown, or expired token | `401 Unauthorized` (generic; socket never opens) |
 | Not entitled to the API | `403 Forbidden`, body is the reason: `not_eligible`, `invalid_plan`, or `ip_not_allowed` |
-| Token service unreachable (uncached token) | `503 Service Unavailable` |
+| Token service unreachable | `503 Service Unavailable` |
 
 A `403` will not clear by retrying:
 
@@ -47,10 +47,11 @@ A `403` will not clear by retrying:
 | `ip_not_allowed` | Your IP is outside the token's allow-list | Connect from an allowed address, or change the token's restrictions |
 
 - The token prefix determines the environment: `si_sb_` → sandbox, `si_lv_` → live.
-- The token is verified once at connect, and the server may require a one-time code before trading — in **both** environments. See the [OTP Gate](#otp-gate) below.
-- Your plan's limits arrive with the connection in `Welcome.quotas`. See [Plan Quotas](#plan-quotas).
+- The token is verified on every connect, so a revoked token is refused at the upgrade. While the connection is open it is re-checked at least every 30 seconds — see [Limits that change while connected](#limits-that-change-while-connected).
+- The server may require a one-time code before trading — in **both** environments. See the [OTP Gate](#otp-gate) below.
+- Your plan's limits arrive in the unlocked `Welcome.quotas` or `SubmitOtpResponse.quotas`. See [Plan Quotas](#plan-quotas).
 - The token is **not** re-sent on individual frames.
-- Tokens are only issued to users who have opened a brokerage account with one of the available brokers through StockIntel. See [Getting Started](./getting-started.md#2-generate-api-tokens) for how to obtain one.
+- Tokens are only issued to users who have opened a brokerage account with one of the available brokers through StockIntel. See [Getting Started](./getting-started.md#obtain-a-token) for how to obtain one.
 
 ---
 
@@ -79,7 +80,7 @@ These follow a strict request→single-response pattern. You send a `ClientFrame
 
 ### Server Push Operations
 
-These are unsolicited server→client frames. `Welcome`, `ExecutionEvent`, and `TradingSessionStatus` arrive automatically from the moment the connection opens — no subscribe step.
+These are unsolicited server→client frames. `Welcome` arrives on connect; execution and session-status updates arrive automatically for entitled accounts after any required OTP — no subscribe step.
 
 `QuoteUpdate` and `OrderBookUpdate` are the exception: they are per-symbol and high-volume, so you name the symbols you want first. See [Market Data](#market-data).
 
@@ -87,19 +88,20 @@ These are unsolicited server→client frames. `Welcome`, `ExecutionEvent`, and `
 
 ## OTP Gate
 
-The server requires a one-time verification code before trading commands are allowed, whenever your token has not been OTP-verified within the past 7 days. **Both environments are gated**, so a client drives one flow for sandbox and live alike — only the source of the code differs.
+The server requires a one-time verification code before trading commands are allowed, whenever your token has not been OTP-verified within the past 7 days. **Both environments are gated the same way**, so a client drives one flow for sandbox and live alike.
 
 **When OTP is required**, the `Welcome` frame carries:
 
 | Field | Value |
 |---|---|
 | `otp_required` | `true` |
-| `has_email` | `true` if a code was emailed; `false` if no email is on file. Meaningless for sandbox — no email is ever sent |
+| `has_email` | `true` if a code was emailed; `false` if no email is on file and no code can be delivered |
 | `otp_message` | Human-readable instruction to display to the user |
 | `quotas` | Absent — your entitlements are published with your accounts |
 
-- **Live (`si_lv_...`)**: if `has_email` is `true`, check your email for a 5-digit code. If it is `false`, add an email address in your **StockIntel settings** and reconnect.
-- **Sandbox (`si_sb_...`)**: the code is always **`54321`**. Nothing is emailed. It is a published constant, not a secret — the gate exists so sandbox behaves like live.
+- The 5-digit code is **emailed to the token owner in both environments**, and the email names the environment. A sandbox code never unlocks a live token.
+- If `has_email` is `false`, add an email address in your **StockIntel settings** and reconnect.
+- The fixed sandbox code `54321` from earlier versions of this API is **no longer accepted**; it is refused with `ERROR_CODE_INVALID_OTP`.
 
 Until OTP succeeds, **all trading and account commands return `ERROR_CODE_OTP_REQUIRED`**.
 
@@ -111,7 +113,7 @@ Submit the 5-digit code for a session whose `Welcome` carried `otp_required: tru
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `code` | string | Yes | 5-digit code — from your email for live, always `54321` for sandbox |
+| `code` | string | Yes | 5-digit code from your email |
 
 **Response: `SubmitOtpResponse`**
 
@@ -121,7 +123,7 @@ Submit the 5-digit code for a session whose `Welcome` carried `otp_required: tru
 | `accounts` | repeated `AccountMeta` | Your now-unlocked trading accounts |
 | `quotas` | `Quotas` | The limits now in force — see [Plan Quotas](#plan-quotas) |
 
-After a successful `SubmitOtp`, trading and account commands are allowed and the session is cached for future reconnects within the 7-day window.
+After a successful `SubmitOtp`, trading and account commands are allowed, and the token needs no code on reconnects within the 7-day window. Creating a new token starts without that verification.
 
 **Error cases:**
 
@@ -136,41 +138,71 @@ After a successful `SubmitOtp`, trading and account commands are allowed and the
 
 Your StockIntel plan sets what the API lets you do. The limits arrive with your session in `Welcome.quotas` (or in `SubmitOtpResponse.quotas` if your session was OTP-gated), so you can read them at connect rather than discover them by being refused.
 
-**`-1` means unlimited** on every numeric field.
+**`-1` means unlimited** on every numeric field and **`0` means none**. The cooling periods are the exception: there, `0` means no cooling period.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `orders_per_day` | int32 | Orders you may place per trading day |
-| `api_requests_per_minute` | int32 | Commands per minute. **`PlaceOrder` and `CancelOrder` do not count** against it |
+| `distinct_symbols_per_day` | int32 | Different symbols you may place orders in per trading day, counted by market and symbol |
+| `api_requests_per_minute` | int32 | Commands per minute. **`PlaceOrder`, `CancelOrder` and `SubmitOtp` do not count** against it |
 | `order_types` | repeated `OrderType` | The order types you may place |
-| `good_till_cancelled` | bool | Whether you may set `time_in_force = TIME_IN_FORCE_GTC` |
-| `quote_subscriptions` | int32 | Concurrent quote subscriptions per connection — see [Market Data](#market-data) |
-| `orderbook_subscriptions` | int32 | Concurrent order-book subscriptions per connection |
-| `historical_data_days` | int32 | How far back [`GetHistorical`](#gethistorical) reaches, in **trading days**. `0` means no access |
-| `historical_data_intervals` | repeated string | The candle intervals you may ask for. Currently `1d` — daily candles are the only interval offered |
+| `good_till_cancelled` | bool | Whether you may set `time_in_force = TIME_IN_FORCE_GTC` — see [GTC orders](#gtc-orders) |
+| `gtc_active_orders` | int32 | Most GTC orders one trading account may hold active at once. The same for every account, not set by your plan |
+| `quote_subscriptions` | int32 | Quote subscriptions held at once on a connection — see [Market Data](#market-data) |
+| `orderbook_subscriptions` | int32 | Order-book subscriptions held at once on a connection |
+| `quote_symbols_30d` | int32 | Different symbols you may subscribe quotes for over a rolling 30 days |
+| `orderbook_symbols_30d` | int32 | As `quote_symbols_30d`, for order books |
+| `quote_cooling_period_minutes` | int32 | Minutes a quote subscription must stay subscribed before you can unsubscribe it — see [Cooling period](#cooling-period) |
+| `orderbook_cooling_period_minutes` | int32 | As `quote_cooling_period_minutes`, for order books |
+| `historical_data` | repeated `HistoricalDataLimit` | One row `{interval, days}` per candle interval you may request from [`GetHistorical`](#gethistorical). `days` is how far back that interval reaches, in **trading days**. An interval with no row is not granted |
+| `historical_data_days` | int32 | Derived from `historical_data`: the `1d` row's `days`. Read `historical_data` instead |
+| `historical_data_intervals` | repeated string | Derived from `historical_data`: the intervals it grants. Read `historical_data` instead |
 
 ### What happens when you hit one
 
 | Quota | Error |
 |---|---|
 | `orders_per_day` | `ERROR_CODE_QUOTA_EXCEEDED`, `reason: "daily_order_quota_exceeded"`, with `retry_after_ms` counting down to the next trading day |
-| `api_requests_per_minute` | `ERROR_CODE_RATE_LIMITED`, `reason: "api_rate_exceeded"`, with `retry_after_ms` |
+| `distinct_symbols_per_day` | An order in a symbol you have not ordered today, once the cap is spent: `ERROR_CODE_QUOTA_EXCEEDED`, `reason: "daily_symbol_quota_exceeded"`, with `retry_after_ms` to the next trading day. Symbols you already ordered today stay open |
+| `api_requests_per_minute` | `ERROR_CODE_RATE_LIMITED`, `reason: "api_rate_exceeded"`, with `retry_after_ms`. At `0`, every counted command is refused with `ERROR_CODE_PERMISSION_DENIED`, `reason: "api_requests_not_entitled"` |
 | `order_types` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "order_type_not_entitled"` |
 | `good_till_cancelled` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "time_in_force_not_entitled"` |
+| `gtc_active_orders` | `ERROR_CODE_QUOTA_EXCEEDED`, `reason: "gtc_order_limit_reached"`, **without** `retry_after_ms`. Not time-based: a place frees only when one of the account's GTC orders ends (filled, cancelled, terminated or expired) |
 | `quote_subscriptions` / `orderbook_subscriptions` | Not an error. The symbols past the cap come back in `SubscriptionResponse.rejected` with `SUBSCRIPTION_REJECT_REASON_QUOTA_EXCEEDED` while the rest take effect |
-| `historical_data_intervals` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_interval_not_entitled"` — an interval other than the `1d` currently offered |
-| `historical_data_days` = `0` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_data_not_entitled"` |
-| `historical_data_days` exceeded | Not an error. The range is **trimmed** to what the plan covers and served — see [`GetHistorical`](#gethistorical) |
+| `quote_symbols_30d` / `orderbook_symbols_30d` | Not an error. A symbol not already in your 30-day window, once the cap is spent, comes back in `SubscriptionResponse.rejected` with `SUBSCRIPTION_REJECT_REASON_QUOTA_EXCEEDED` |
+| `quote_cooling_period_minutes` / `orderbook_cooling_period_minutes` | Not an error. A symbol still cooling comes back from an unsubscribe in `SubscriptionResponse.rejected` with `SUBSCRIPTION_REJECT_REASON_COOLING_PERIOD` and keeps streaming |
+| `historical_data`: no row for the interval | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_interval_not_entitled"` |
+| `historical_data`: the interval's `days` is `0` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_data_not_entitled"` |
+| `historical_data`: the interval's `days` exceeded | Not an error. The range is **trimmed** to what the plan covers and served — see [`GetHistorical`](#gethistorical) |
 
 ### Rules worth knowing
 
 - **A day is a trading day in market time (`Asia/Karachi`)**, not a UTC day — your allowance turns over between sessions, not mid-session.
-- **Only accepted orders count.** An order rejected by validation or by a limit costs nothing. An order the broker later rejects is *not* refunded — the cap is on order flow you push at the market.
-- **Reconnecting does not reset anything.** Counters follow your user and environment, not your connection or your token, so a fresh socket or a new token starts where the old one left off. Sandbox and live count separately.
-- **Sandbox always runs on the default plan limits**, whatever your live plan grants.
-- **Subscription caps are concurrency, not consumption.** They limit how many symbols you may hold at once; unsubscribing frees the allowance immediately, and there is no daily total.
+- **Only accepted orders count.** An order rejected by validation or by a limit costs nothing. An order the broker later rejects is *not* refunded — the cap is on order flow you push at the market. The same applies to `distinct_symbols_per_day`.
+- **GTC releases are free.** Only the original `PlaceOrder` of a GTC order counts toward `orders_per_day`; its daily release to the exchange does not. A GTC order refused for the active-order cap or because the account is not enabled for GTC is not charged.
+- **Reconnecting does not reset anything.** Counters and 30-day windows follow your user and environment, not your connection or your token, so a fresh socket or a new token starts where the old one left off. Sandbox and live count separately. Counters also survive server restarts.
+- **Sandbox runs on the sandbox plan**, the same for every user, whatever your live plan grants.
+- **At-once subscription caps are concurrency, not consumption.** They limit how many symbols you may hold at once, and free up when you unsubscribe or the connection ends — apart from symbols still in their [cooling period](#cooling-period).
+- **The 30-day symbol windows are consumption.** Unsubscribing does not free a place; a symbol leaves the window 30 days after you last subscribed to it or last held it on an open connection.
 - **Market data is entitled by plan alone.** Any symbol the exchange publishes is readable by any entitled session — unlike trading, which is scoped to the accounts on your token.
 - The `5 orders/sec` burst limit applies on top of these quotas, and is not part of your plan.
+
+### Limits that change while connected
+
+The server re-checks every open connection's token at least every 30 seconds, so a change to your plan or token reaches a connection already open within 60 seconds, without the connection being closed.
+
+- **Plan limits changed:** the new limits apply from your next command. `Welcome.quotas` is not re-sent; `SubscriptionResponse.limit` and quota errors report the limit in force.
+- **A cap lowered below what you hold:** nothing already subscribed is dropped. New subscriptions on that stream are refused until you are back under the cap.
+- **Token revoked** (deleted, expired, or the user disabled): every command, including `SubmitOtp`, is refused with `ERROR_CODE_UNAUTHENTICATED`, `reason: "invalid_token"`. Market-data subscriptions are dropped and no further pushes are sent. The server does not close the connection itself; close it and stop using the token. A connection still waiting for OTP is the exception: its `SubmitOtp` is refused with `ERROR_CODE_UNAUTHENTICATED` and the socket is closed with `4001`.
+- **Trading no longer allowed** (subscription lapsed or brokerage account no longer eligible): the same, with `ERROR_CODE_PERMISSION_DENIED`, `reason: "invalid_plan"` or `"not_eligible"`. If the user becomes eligible again, the connection recovers within 60 seconds; subscribe again, since dropped subscriptions are not restored.
+
+### Cooling period
+
+Each market-data stream has its own cooling period: `quote_cooling_period_minutes` for quotes and `orderbook_cooling_period_minutes` for order books. When a stream's period is above `0`, a symbol subscribed on that stream must stay subscribed for that many minutes before it can be unsubscribed. A symbol subscribed on both streams cools on each separately.
+
+- Unsubscribing a symbol that is still cooling leaves it subscribed and streaming; it comes back in `SubscriptionResponse.rejected` with `SUBSCRIPTION_REJECT_REASON_COOLING_PERIOD`. The rest of the request still applies. An empty `symbols` list unsubscribes every symbol past its cooling period and reports the rest the same way.
+- Re-subscribing a symbol you already hold does not restart its cooling period.
+- A symbol whose connection ends while it is still cooling keeps counting against the at-once cap (`quote_subscriptions` or `orderbook_subscriptions`) until its cooling period ends — on any connection of the same user and environment, including one made with a new token.
 
 ---
 
@@ -186,21 +218,22 @@ Place a new order. Returns an **immediate empty acknowledgement** — the order'
 |---|---|---|---|
 | `broker_code` | string | Yes | Broker identifier (from Welcome.accounts) |
 | `client_code` | string | Yes | Account client code (from Welcome.accounts) |
-| `market` | `Market` enum | Yes | Must be `MARKET_REG` for v1 |
+| `market` | `Market` enum | Yes | Trading markets depend on deployment; `MARKET_REG` is enabled by default |
 | `symbol` | string | Yes | Trading symbol, e.g. `"AAPL"` |
 | `type` | `OrderType` enum | Yes | `MARKET`, `LIMIT`, `MARKET_TO_LIMIT`, `STOP_LOSS` |
 | `side` | `OrderSide` enum | Yes | `BUY`, `SELL`, `BORROW`, `SHORT_SELL` |
 | `quantity` | double | Yes | Must be > 0 |
-| `price` | double | LIMIT only | Required for `LIMIT`, ignored for `MARKET` |
+| `price` | double | Yes | Positive for every type, including `MARKET` |
 | `stop_price` | double | STOP_LOSS only | Stop trigger price |
-| `time_in_force` | `TimeInForce` enum | No | Defaults to `DAY` |
+| `time_in_force` | `TimeInForce` enum | No | Defaults to `DAY`. `GTC` is allowed only on `LIMIT` and `STOP_LOSS` — see [GTC orders](#gtc-orders) |
 | `pin` | string | Yes | Account PIN (set in StockIntel Settings); verified server-side, never forwarded to broker |
 
 **Response: `PlaceOrderResponse`** — empty message (acknowledgement only).
 
 **Key behavior:**
 - The response is an **acceptance ack** — not an execution result.
-- All outcomes (fills, rejections, cancellations) arrive on the `ExecutionEvent` stream.
+- Order progress (fills, broker rejections, cancellations) arrives on the `ExecutionEvent` stream.
+- If the trading system refuses the order after the ack — for example `insufficient_funds`, `market_closed` or `invalid_data` — an `Error` follows on the **same `request_id`**, with the refusal as `reason`. A `request_id` can therefore receive the ack and then an `Error`.
 - An `ExecutionEvent` for the order **may arrive before** the `PlaceOrderResponse` ack. Always correlate by `request_id`.
 - Track the order's lifecycle on the stream; once `broker_order_id` / `exchange_order_id` are assigned, they become the durable handles.
 - The client-supplied `pin` is verified against the account's reference PIN. If the account has no PIN configured → `PIN_NOT_SETUP`. If missing or mismatched → `INVALID_PIN`.
@@ -219,12 +252,14 @@ Cancel an open order. Returns an **immediate empty acknowledgement** — the def
 | `client_code` | string | Yes | Account client code |
 | `broker_order_id` | string | At least one | Broker-assigned order ID (FIX tag 11) |
 | `exchange_order_id` | string | At least one | Exchange-assigned order ID (FIX tag 37) |
+| `gtc_order_id` | string | At least one | GTC order ID. Required to cancel a GTC order that is not at the exchange today (`SCHEDULED` or `SKIPPED`) — see [GTC orders](#gtc-orders) |
 | `pin` | string | Yes | Account PIN |
 
 **Response: `CancelOrderResponse`** — empty message (acknowledgement only).
 
 **Key behavior:**
-- At least one of `broker_order_id` / `exchange_order_id` is required.
+- At least one of `broker_order_id`, `exchange_order_id` or `gtc_order_id` is required.
+- If the trading system refuses the cancel after the ack — for example `order_not_found` — an `Error` follows on the cancel's `request_id`, with the refusal as `reason`.
 - Like `PlaceOrder`, the response is an ack only. The definitive outcome arrives as an `ExecutionEvent` on the stream.
 - A successful cancel produces `ORDER_STATUS_CANCELLED` with `broker_orig_order_id` referencing the original order.
 - A broker rejection of the cancel surfaces as an `ExecutionEvent` (e.g., `ORDER_STATUS_REJECTED`).
@@ -248,8 +283,9 @@ Retrieve paginated order history and status.
 | `type` | `OrderType` enum | No | Filter by type |
 | `date_from` | string | No | `YYYY-MM-DD` |
 | `date_to` | string | No | `YYYY-MM-DD` |
-| `offset` | int32 | No | Pagination offset, ≥ 0 |
-| `count` | int32 | No | Page size, clamped to [1, 25] |
+| `offset` | int32 | No | Pagination offset; negative values become `0` |
+| `count` | int32 | No | Page size. `0` or negative means 25; values above 25 are capped |
+| `gtc` | bool | No | `true` lists GTC orders, one row per GTC order with its GTC status, instead of orders sent to the exchange |
 
 **Response: `ListOrdersResponse`**
 
@@ -281,6 +317,7 @@ Retrieve paginated order history and status.
 | `fills` | repeated `OrderFill` | Individual fills |
 | `created_at` | `google.protobuf.Timestamp` | |
 | `updated_at` | `google.protobuf.Timestamp` | |
+| `gtc_order_id` | string | Set on every order that belongs to a GTC order, including its daily releases to the exchange |
 
 **`OrderFill`**
 
@@ -288,6 +325,43 @@ Retrieve paginated order history and status.
 |---|---|---|
 | `price` | double | Fill price |
 | `quantity` | double | Fill quantity |
+
+---
+
+### GTC orders
+
+A Good Till Cancelled order (`time_in_force = TIME_IN_FORCE_GTC`) stays active across trading sessions until it fills, is cancelled, or expires. Before each session opens it is checked again and, if every check passes, released to the exchange as a day order. Editing a GTC order is not available on the API.
+
+**Placing a GTC order**
+
+- Allowed only on `LIMIT` and `STOP_LOSS` orders. Any other type is refused with `ERROR_CODE_INVALID_REQUEST`, `reason: "gtc_invalid_order_type"`.
+- Your plan must grant it (`Quotas.good_till_cancelled`), or the order is refused with `ERROR_CODE_PERMISSION_DENIED`, `reason: "time_in_force_not_entitled"`.
+- The trading account must be enabled for GTC, or the order is refused with `ERROR_CODE_PERMISSION_DENIED`, `reason: "gtc_not_whitelisted"`.
+- The account must hold fewer than `Quotas.gtc_active_orders` active GTC orders, or the order is refused with `ERROR_CODE_QUOTA_EXCEEDED`, `reason: "gtc_order_limit_reached"`. `0` allows no GTC orders.
+- Some checks run after the `PlaceOrderResponse` ack. A refusal then arrives as an `Error` on the same `request_id`: `gtc_not_whitelisted` (`PERMISSION_DENIED`), `gtc_order_limit_reached` (`QUOTA_EXCEEDED`), or `INVALID_REQUEST` with `gtc_wash_trade`, `gtc_invalid_order_type`, `invalid_price`, `invalid_stop_price` or `invalid_quantity`.
+- The first `ExecutionEvent` for the order, on the same `request_id`, carries its new `gtc_order_id` and its GTC status: `SCHEDULED` (waiting for the next session), `RECEIVED` (sent to the exchange), or `SKIPPED` / `TERMINATED` (failed a check, not sent).
+- Only the original `PlaceOrder` counts toward `orders_per_day`; the daily releases do not.
+
+**Cancelling a GTC order**
+
+- Send `CancelOrder` with `gtc_order_id`. It is required when the order is not at the exchange today (`SCHEDULED` or `SKIPPED`), since there is no broker or exchange order ID yet.
+- Cancelling a GTC order's live exchange order by `broker_order_id` / `exchange_order_id` cancels the GTC order too.
+- A refusal arrives after the ack as an `Error` on the cancel's `request_id`: `ERROR_CODE_INVALID_REQUEST` with `order_not_found`, `gtc_not_cancellable` (the GTC order has ended) or `gtc_cancel_unavailable` (it is live at the exchange but cannot be cancelled right now).
+
+**Listing GTC orders**
+
+`ListOrders` with `gtc: true` returns one row per GTC order, with its GTC status. Without it you get the orders sent to the exchange, as before. Every `Order` and `OrderExecution` that belongs to a GTC order carries `gtc_order_id`.
+
+**GTC statuses**
+
+| Status | Meaning |
+|---|---|
+| `ORDER_STATUS_SCHEDULED` | Waiting for the next session's pre-open check |
+| `ORDER_STATUS_SKIPPED` | Failed a check for today's session and was not sent to the exchange; the GTC order stays active |
+| `ORDER_STATUS_TERMINATED` | Failed a check that ends it — terminal |
+| `ORDER_STATUS_EXPIRED` | Reached the end of its life without filling — terminal |
+
+These values appear only on GTC orders. A GTC order sent to the exchange for the day also moves through the usual statuses (`RECEIVED`, `QUEUED`, `PARTIAL`, `FILLED`, ...).
 
 ---
 
@@ -419,9 +493,11 @@ Symbols are **not** checked against a universe of known instruments: the feed is
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `symbols` | repeated `SymbolRef` | No | **Empty drops every subscription** on that stream |
+| `symbols` | repeated `SymbolRef` | No | **Empty drops every subscription** on that stream that is past its cooling period |
 
 Unsubscribing a symbol you never held is not an error — it is simply absent from `accepted`.
+
+Like a subscribe, an unsubscribe is resolved per symbol. A symbol still in its [cooling period](#cooling-period) stays subscribed and comes back in `rejected` with `SUBSCRIPTION_REJECT_REASON_COOLING_PERIOD`; the rest are removed.
 
 ### `SubscriptionResponse`
 
@@ -440,9 +516,10 @@ Answers all four commands. Which oneof slot it arrives in tells you which comman
 
 | Value | Meaning |
 |---|---|
-| `SUBSCRIPTION_REJECT_REASON_QUOTA_EXCEEDED` (1) | Your plan's concurrent-subscription cap is already spent |
+| `SUBSCRIPTION_REJECT_REASON_QUOTA_EXCEEDED` (1) | Your plan's at-once subscription cap is already spent, or the symbol is new to a full 30-day window (`quote_symbols_30d` / `orderbook_symbols_30d`) |
 | `SUBSCRIPTION_REJECT_REASON_INVALID_SYMBOL` (2) | `market` is `UNSPECIFIED`, or `symbol` is empty or over 32 characters |
 | `SUBSCRIPTION_REJECT_REASON_UNSUPPORTED_MARKET` (3) | That market publishes nothing on this stream — indices have no order book |
+| `SUBSCRIPTION_REJECT_REASON_COOLING_PERIOD` (4) | Unsubscribe only: the symbol is still in its [cooling period](#cooling-period) and stays subscribed |
 
 ### `QuoteUpdate`
 
@@ -495,15 +572,26 @@ One symbol's history over a time range. Unlike quotes and the order book this is
 |---|---|---|---|
 | `market` | `Market` | Yes | Required though history is keyed by symbol alone today, so an instrument is named the same way here as in a subscription |
 | `symbol` | string | Yes | Up to 32 characters |
-| `interval` | string | Yes | `1d`. Read the codes your plan grants from `historical_data_intervals` rather than hard-coding this |
+| `interval` | string | Yes | One of the intervals in `Quotas.historical_data`. Case-insensitive |
 | `time_from` | Timestamp | Yes | Start of the range |
 | `time_to` | Timestamp | Yes | End of the range. Must be after `time_from` |
 
 **Both bounds are required.** An open-ended range would have to be closed with a server-side default, and a client that meant something else would never find out.
 
-**One request may cover at most 90 days** at `1d`. A wider range is refused with `ERROR_CODE_INVALID_REQUEST` (`reason: "range_too_large"`) — page through longer histories by asking again with an earlier range.
+**Each interval caps how wide one request may be.** A range costs what it resolves into, and a year of daily candles is a very different answer from a year of minute ones. This cap is the same for every plan:
 
-The cap is per interval, so it will change if finer intervals are offered later: a range costs what it resolves into, and a year of daily candles is a very different answer from a year of minute ones. Read `historical_data_intervals` at connect rather than assuming the set.
+| `interval` | Max range per request |
+|---|---|
+| `1m` | 24 hours |
+| `5m` | 42 hours |
+| `10m` | 2 days |
+| `15m` | 4 days |
+| `30m` | 1 week |
+| `1h` | 15 days |
+| `4h` | 30 days |
+| `1d` | 90 days |
+
+A wider range is refused with `ERROR_CODE_INVALID_REQUEST` (`reason: "range_too_large"`) — page through longer histories by asking again with an earlier range. An interval outside this table is `ERROR_CODE_INVALID_REQUEST` (`reason: "invalid_interval"`); one in the table that your plan has no `historical_data` row for is `ERROR_CODE_PERMISSION_DENIED` (`reason: "historical_interval_not_entitled"`). Read `historical_data` at connect rather than assuming the set.
 
 **Response: `GetHistoricalResponse`**
 
@@ -519,18 +607,18 @@ The cap is per interval, so it will change if finer intervals are offered later:
 
 ### Reaching further back than your plan covers
 
-This is **not** an error. The range is trimmed to your plan's last `historical_data_days` sessions and served, and the response's `time_from` reports what it was trimmed to. Compare it against what you asked for to know it happened; a client charting further back pages by asking again with an earlier range.
+This is **not** an error. Each `historical_data` row has its own depth: the range is trimmed to the last `days` sessions of the interval's row and served, and the response's `time_from` reports what it was trimmed to. Compare it against what you asked for to know it happened; a client charting further back pages by asking again with an earlier range.
 
 Two cases are still refused outright:
 
 | Case | Error |
 |---|---|
-| `historical_data_days` is `0` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_data_not_entitled"` |
-| The range lies **entirely** outside the plan's window | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_window_not_entitled"` |
+| The interval's row has `days` = `0` | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_data_not_entitled"` |
+| The range lies **entirely** outside the interval's window | `ERROR_CODE_PERMISSION_DENIED`, `reason: "historical_window_not_entitled"` |
 
 The second is refused rather than trimmed because there is nothing to trim it to, and an empty result would be indistinguishable from a symbol that did not trade.
 
-**Days are counted in trading days**, so a seven-day plan reaches seven *sessions* back however many weekends and market holidays lie between them.
+**Days are counted in trading days**, so a seven-day row reaches seven *sessions* back however many weekends and market holidays lie between them. `days = -1` is unlimited.
 
 A range the symbol never traded in comes back **empty rather than as an error**.
 
@@ -551,7 +639,7 @@ Pushed **once**, immediately after a successful WebSocket upgrade. Carries your 
 | `heartbeat_interval_ms` | uint32 | Server ping cadence (for info; library handles pong) |
 | `server_version` | string | Server version string |
 | `otp_required` | bool | `true` when the token needs OTP verification. Applies to both environments. |
-| `has_email` | bool | `true` if an OTP code was emailed. Only meaningful for a gated **live** token. |
+| `has_email` | bool | `true` if an OTP code was emailed. When `false`, no code can be delivered — add an email address and reconnect. |
 | `otp_message` | string | Human-readable instruction (non-empty only when `otp_required` is `true`). Display this to the user. |
 | `quotas` | `Quotas` | What your plan entitles you to. Absent while `otp_required` is `true`. See [Plan Quotas](#plan-quotas). |
 
@@ -588,6 +676,7 @@ Pushed **automatically** for every order execution update your accounts are enti
 | `quantity_executed` | double | Cumulative filled quantity |
 | `message` | string | Human-readable status message |
 | `timestamp` | `google.protobuf.Timestamp` | Event timestamp |
+| `gtc_order_id` | string | Set on every execution that belongs to a GTC order |
 
 **Correlation rules:**
 - Orders **you placed** on this connection: `request_id` in the `ServerFrame` echoes your `PlaceOrder`'s `request_id`.
@@ -610,105 +699,9 @@ Pushed **automatically** when a market's trading session status changes. You onl
 
 ## Enums
 
-### `Market`
+Use [capri.proto](capri.proto) for enum names and numeric values. `UNSPECIFIED` is not a valid required trading field. Trading markets are deployment-dependent, with `REG` enabled by default; indices are quote-only. Plan entitlements determine permitted order types and GTC time-in-force.
 
-| Value | Description |
-|---|---|
-| `MARKET_REG` (1) | Regular — tradeable in v1 |
-| `MARKET_BNB` (2) | Bills and Bonds |
-| `MARKET_FUT` (3) | Futures |
-| `MARKET_ODL` (4) | Odd Lot |
-| `MARKET_SQR` (5) | Square-up |
-| `MARKET_FSR` (6) | Futures Square-up |
-| `MARKET_NDM` (7) | Negotiated Deal Market |
-| `MARKET_SIF` (8) | Stock Index Futures |
-| `MARKET_IOM` (9) | Index Options Market |
-| `MARKET_SOM` (10) | Stock Options Market |
-| `MARKET_IDX` (11) | Indices. Quote-only — no order book, never tradeable |
-| `MARKET_CSF` (12) | Cash-Settled Futures. Market data only |
-| `MARKET_TRM` (13) | Term Finance. Market data only |
-
-Markets 1–10 carry order flow. 11–13 arrive only on the market-data feed, which publishes segments there is no trading on.
-
-The feed spells three markets differently from the trading system, and the API reports one name for each either way: feed `FSQ` is `MARKET_FSR`, `IOPT` is `MARKET_IOM`, and `SOPT` is `MARKET_SOM`. You never see the feed's spelling.
-
-### `OrderType`
-
-Which of these you may place depends on your plan — see [Plan Quotas](#plan-quotas).
-
-| Value | Description |
-|---|---|
-| `ORDER_TYPE_MARKET` (1) | Market order |
-| `ORDER_TYPE_LIMIT` (2) | Limit order |
-| `ORDER_TYPE_MARKET_TO_LIMIT` (3) | Market-to-limit |
-| `ORDER_TYPE_STOP_LOSS` (4) | Stop-loss |
-
-### `OrderSide`
-
-| Value | Description |
-|---|---|
-| `ORDER_SIDE_BUY` (1) | Buy |
-| `ORDER_SIDE_SELL` (2) | Sell |
-| `ORDER_SIDE_BORROW` (3) | Borrow |
-| `ORDER_SIDE_SHORT_SELL` (4) | Short sell |
-
-### `TimeInForce`
-
-| Value | Description |
-|---|---|
-| `TIME_IN_FORCE_DAY` (1) | Day order |
-| `TIME_IN_FORCE_IOC` (2) | Immediate or Cancel |
-| `TIME_IN_FORCE_FOK` (3) | Fill or Kill |
-| `TIME_IN_FORCE_GTC` (4) | Good Till Cancelled |
-
-### `OrderStatus`
-
-| Value | Description |
-|---|---|
-| `ORDER_STATUS_SUBMITTED` (1) | Accepted by API, forwarded |
-| `ORDER_STATUS_RECEIVED` (2) | Received by trading system |
-| `ORDER_STATUS_QUEUED` (3) | Queued at broker/exchange |
-| `ORDER_STATUS_PARTIAL` (4) | Partially filled |
-| `ORDER_STATUS_FILLED` (5) | Completely filled |
-| `ORDER_STATUS_ERROR` (6) | Error |
-| `ORDER_STATUS_CANCELLED` (7) | Cancelled |
-| `ORDER_STATUS_REJECTED` (8) | Rejected by broker/exchange |
-
-**Normal lifecycle:**
-
-```
-SUBMITTED → RECEIVED → QUEUED → FILLED
-                              ↘ PARTIAL → FILLED
-                              ↘ CANCELLED
-                              ↘ REJECTED
-                              ↘ ERROR
-```
-
-Any non-terminal status may transition to `CANCELLED` when a cancel request is accepted by the broker.
-
-**Terminal states:** `FILLED` (5), `ERROR` (6), `CANCELLED` (7), `REJECTED` (8). Once an order reaches one of these, no further updates are sent.
-
-### `SessionStatus`
-
-| Value | Description |
-|---|---|
-| `SESSION_STATUS_OPEN` (1) | Open |
-| `SESSION_STATUS_PRE_MARKET` (2) | Pre-market |
-| `SESSION_STATUS_SUSPENDED` (3) | Suspended |
-| `SESSION_STATUS_PRE_CLOSE` (4) | Pre-close |
-| `SESSION_STATUS_ON_HOLD` (5) | On hold |
-| `SESSION_STATUS_BREAK` (6) | Break |
-| `SESSION_STATUS_READY` (7) | Ready |
-| `SESSION_STATUS_NA` (8) | Not available — the broker has not yet reported a session state |
-
-### `AccountStatus`
-
-| Value | Description |
-|---|---|
-| `ACCOUNT_STATUS_INACTIVE` (1) | Inactive — cannot trade |
-| `ACCOUNT_STATUS_ACTIVE` (2) | Active — can trade |
-
----
+`SUBMITTED` means accepted for submission, not filled. `FILLED`, `ERROR`, `CANCELLED`, and `REJECTED` are terminal states, and on GTC orders also `TERMINATED` and `EXPIRED`. `SCHEDULED`, `SKIPPED`, `TERMINATED` and `EXPIRED` appear only on [GTC orders](#gtc-orders). `SESSION_STATUS_NA` means the broker has no known session state. Inactive accounts remain visible but cannot trade.
 
 ## `Error` Model
 
@@ -726,8 +719,8 @@ Errors arrive as a `ServerFrame` with the `error` payload, carrying the command'
 | Code | Value | Meaning | Retryable |
 |---|---|---|---|
 | `ERROR_CODE_INVALID_REQUEST` | 1 | Malformed fields, validation failure, or upstream rejection | No (fix request) |
-| `ERROR_CODE_UNAUTHENTICATED` | 2 | Mid-connection deauthorization (reserved) | No |
-| `ERROR_CODE_PERMISSION_DENIED` | 3 | Account not owned, inactive for trading, environment mismatch, or an order type your plan does not include | No |
+| `ERROR_CODE_UNAUTHENTICATED` | 2 | Token verification failed during OTP completion, or the token was revoked while connected (`reason: "invalid_token"`) | No (close the connection; use a valid token) |
+| `ERROR_CODE_PERMISSION_DENIED` | 3 | Account not owned, inactive for trading, environment mismatch, something your plan does not include, the account is not enabled for GTC, or the user may no longer trade (`reason: "invalid_plan"` / `"not_eligible"`) | No |
 | `ERROR_CODE_RATE_LIMITED` | 6 | Order rate (5/sec) exceeded, duplicate read in-flight, or your plan's per-minute request quota exhausted | Yes (honor `retry_after_ms`) |
 | `ERROR_CODE_UPSTREAM_UNAVAILABLE` | 7 | Trading system down or read request timed out | Yes (backoff) |
 | `ERROR_CODE_INTERNAL` | 9 | Unexpected server error | No |
@@ -735,7 +728,7 @@ Errors arrive as a `ServerFrame` with the `error` payload, carrying the command'
 | `ERROR_CODE_INVALID_PIN` | 11 | Supplied PIN missing or doesn't match account PIN | No (supply correct PIN) |
 | `ERROR_CODE_OTP_REQUIRED` | 12 | Trading/account command sent before OTP is satisfied | No (send `SubmitOtp` first) |
 | `ERROR_CODE_INVALID_OTP` | 13 | Wrong, expired, or rate-limited OTP code | No (wait for retry window or reconnect to get a new code) |
-| `ERROR_CODE_QUOTA_EXCEEDED` | 14 | Your plan's daily order quota is spent | Yes, but not today — `retry_after_ms` is the wait until the next trading day |
+| `ERROR_CODE_QUOTA_EXCEEDED` | 14 | Your plan's daily order or daily symbol quota is spent, or the account holds the maximum of active GTC orders | Daily quotas: yes, but not today — `retry_after_ms` is the wait until the next trading day. GTC cap: only once one of the account's GTC orders ends |
 
 > **Note:** `UPSTREAM_UNAVAILABLE` is only returned for read commands (`ListOrders`, `GetAccount`, `GetSessionStatus`, `GetHistorical`) and for market-data subscribes when no feed is configured. `PlaceOrder` and `CancelOrder` do not time out server-side — the server holds them open until the broker responds. Design your client-side timeout logic accordingly: it is not safe to blindly retry an order command without first checking whether the original was accepted.
 
@@ -756,10 +749,9 @@ Application close codes (4000–4999) and standard codes tell you why the socket
 | `1000` | `NORMAL` | Clean close |
 | `1001` | `GOING_AWAY` | Server draining for maintenance — reconnect |
 | `1011` | `INTERNAL` | Unexpected server error — reconnect with backoff |
-| `4000` | `PROTOCOL_ERROR` | Malformed envelope, text frame, or reused `request_id` |
-| `4001` | `UNAUTHENTICATED` | Mid-connection deauthorization (reserved) |
+| `4000` | `PROTOCOL_ERROR` | Text frame or reused `request_id` |
+| `4001` | `UNAUTHENTICATED` | Verification failed during OTP completion |
 | `4002` | `SESSION_SUPERSEDED` | Another connection took over with the same token — **do not auto-reconnect**; investigate the duplicate |
-| `4003` | `RATE_LIMITED` | Connection-level abuse (flooding) |
 | `4004` | `SLOW_CONSUMER` | Client couldn't keep up — outbound buffer overflowed; reconnect and resync |
 
 ---
@@ -774,7 +766,7 @@ These apply to every connection regardless of plan:
 | **Duplicate read rejection** | An identical read command still awaiting its result is rejected with `RATE_LIMITED` (`reason = "duplicate_in_flight"`). Applies to `GetHistorical` too — repeating a query while the first is in flight asks the upstream twice for the same answer |
 | **500 symbols per subscribe** | One subscribe or unsubscribe may name at most 500 symbols (`reason = "too_many_symbols"`) |
 
-Your plan adds a per-minute request cap and a daily order cap on top — see [Plan Quotas](#plan-quotas). Server pushes are never throttled.
+Your plan adds a per-minute request cap and a daily order cap on top — see [Plan Quotas](#plan-quotas). Market-data snapshots may be dropped for slow consumers; trading-buffer overflow closes the connection.
 
 ---
 
@@ -785,17 +777,14 @@ The server validates all commands before forwarding upstream. Failures return `E
 1. `broker_code` and `client_code` must belong to the session.
 2. Trading operations (`PlaceOrder`, `CancelOrder`) require `ACCOUNT_STATUS_ACTIVE` and a valid PIN.
 3. `symbol` must be non-empty (normalized to uppercase).
-4. `quantity > 0`; `price > 0` for `LIMIT` orders; `stop_price > 0` for `STOP_LOSS`.
+4. `quantity > 0` and `price > 0` for every order type; `stop_price > 0` for `STOP_LOSS`.
 5. Enums must not be `*_UNSPECIFIED` where required (`market`, `type`, `side`).
-6. `CancelOrder` requires at least one of `broker_order_id` / `exchange_order_id`.
-7. `date_from` / `date_to` must be `YYYY-MM-DD` and `date_from ≤ date_to`.
-8. `count` clamped to `[1, 25]`; `offset ≥ 0`.
+6. `CancelOrder` requires at least one of `broker_order_id`, `exchange_order_id` or `gtc_order_id`.
+7. `TIME_IN_FORCE_GTC` is allowed only on `LIMIT` and `STOP_LOSS` (`reason: "gtc_invalid_order_type"`).
+8. `date_from` / `date_to` must be `YYYY-MM-DD` and `date_from ≤ date_to`.
+9. Nonpositive `count` defaults to 25; values above 25 are capped. Negative offsets become zero.
 
-**Envelope-level violations** (close the socket with `4000`):
-- Text frame (not binary).
-- Missing or empty `request_id` on a command.
-- `request_id` reuse on the same connection.
-- Frame fails to decode as a valid `ClientFrame`.
+**Envelope failures:** Text frames and reusing a `request_id` close the socket with `4000`. Binary frames that fail to decode, omit `request_id`, or omit the command receive `INVALID_REQUEST` with an empty response `request_id`.
 
 ---
 
@@ -808,24 +797,26 @@ The server validates all commands before forwarding upstream. Failures return `E
 | `broker_order_id` | Broker (FIX 11) | Broker-assigned order ID |
 | `exchange_order_id` | Exchange (FIX 37) | Exchange-assigned order ID |
 | `broker_orig_order_id` | Broker (FIX 41) | Original order ID on cancellations |
+| `gtc_order_id` | Server | GTC order ID, kept across every daily release of the order |
 
 ---
 
 ## Client Guidelines
 
 1. **Use sandbox first** — test every flow against the sandbox before going live.
-2. **One connection per token** — hold at most one. Use separate tokens for separate bot instances.
+2. **One connection per token** — hold at most one. You can have one token per environment, so coordinate bot instances that share it.
 3. **Fresh UUID per command** — and never reuse one on a connection.
 4. **Tolerate early executions** — an `ExecutionEvent` tagged with your `request_id` may arrive before the `PlaceOrderResponse` ack.
 5. **Track order lifecycle on the stream** — don't rely on command responses for order outcomes.
 6. **Correlate external executions** — executions for orders placed outside your connection carry empty `request_id`; use `broker_order_id` / `exchange_order_id`.
 7. **Reconnect with backoff** — on socket drop, reconnect with exponential backoff and resync via `ListOrders`. Execution events restart after reconnect but events missed during the gap are not replayed; reconcile open orders by diffing `ListOrders` against your locally tracked state.
 8. **Do not auto-reconnect on `4002`** — `SESSION_SUPERSEDED` means another connection took over. Fix the duplicate.
-9. **Honor `retry_after_ms`** — on `RATE_LIMITED` and `QUOTA_EXCEEDED`, wait before retrying. On a daily quota that wait runs to the next trading day; stop placing orders rather than spinning.
-10. **Read your quotas at connect** — `Welcome.quotas` tells you your order types and caps. Check `order_types` before offering an order type to a user, rather than discovering it with a rejection.
-11. **Read `SubscriptionResponse.rejected`** — a subscribe that succeeds partially still succeeds. Check which symbols were refused rather than assuming you hold everything you asked for, and track `active` rather than counting your own subscribes.
-12. **Do not build gap recovery for market data** — both streams are snapshots, so a dropped frame is superseded by the next one. Re-subscribing after a reconnect is all the resync there is.
-13. **Compare `GetHistoricalResponse.time_from` against what you asked for** — a range reaching past your plan's window is trimmed and served, not refused. Without the comparison, a short answer looks like missing data.
+9. **Honor `retry_after_ms`** — on `RATE_LIMITED` and `QUOTA_EXCEEDED`, wait before retrying. On a daily quota that wait runs to the next trading day; stop placing orders rather than spinning. `gtc_order_limit_reached` has no `retry_after_ms`: waiting will not clear it.
+10. **Read your quotas at connect** — `Welcome.quotas` tells you your order types and caps. Check `order_types` before offering an order type to a user, rather than discovering it with a rejection. Limits can change while you are connected and `Welcome` is not re-sent; trust `SubscriptionResponse.limit` and quota errors for the current value.
+11. **Expect a follow-up `Error` after an order ack** — `PlaceOrder` and `CancelOrder` can be refused after their ack, on the same `request_id`. Keep listening on that `request_id` after the ack.
+12. **Read `SubscriptionResponse.rejected`** — a subscribe or unsubscribe that succeeds partially still succeeds. Check which symbols were refused rather than assuming you hold everything you asked for, and track `active` rather than counting your own subscribes.
+13. **Do not build gap recovery for market data** — both streams are snapshots, so a dropped frame is superseded by the next one. Re-subscribing after a reconnect is all the resync there is.
+14. **Compare `GetHistoricalResponse.time_from` against what you asked for** — a range reaching past your plan's window is trimmed and served, not refused. Without the comparison, a short answer looks like missing data.
 
 ---
 
@@ -838,4 +829,17 @@ This API is `v1`. Backward compatibility is maintained within v1 via additive-on
 - Existing field numbers and enum values are never removed or renumbered within v1.
 - **Breaking changes** (removed fields, type changes, semantic changes) require a new major version (`v2`) introduced side-by-side.
 
-**Reserved field range:** Field numbers 40–49 in `ClientFrame` and `ServerFrame` are reserved for a future market data extension (quotes, order book). Do not use these field numbers in any custom proto extensions.
+
+## Sandbox testing
+
+Use account identifiers from `Welcome.accounts` or `SubmitOtpResponse.accounts`, rather than hard-coded broker/client codes. The synthetic sandbox account's PIN is `1234`. The sandbox OTP code is emailed, as on live — see [OTP Gate](#otp-gate).
+
+| Order quantity | Scenario |
+|---|---|
+| `5000` | Error |
+| `1000` | Partial, then filled |
+| `10` | Cancelled |
+| `1` | Rejected |
+| `50` | Queued until cancelled |
+
+These cases exercise execution handling; use the actual account and plan entitlements returned for the session.

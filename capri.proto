@@ -116,8 +116,10 @@ message SubmitOtpResponse {
   Quotas quotas = 3;
 }
 
-// Plan entitlements for the session, published by navy and enforced by Capri.
-// -1 means unlimited on every numeric field.
+// Plan entitlements for the session, enforced by the server.
+// -1 means unlimited on every numeric field and 0 means none, except the
+// cooling periods, where 0 means no cooling period. The limits can change while
+// a connection is open; see the Plan Quotas section of the API reference.
 message Quotas {
   int32 orders_per_day = 1;
   int32 api_requests_per_minute = 2;
@@ -125,21 +127,47 @@ message Quotas {
   bool good_till_cancelled = 4;
   int32 quote_subscriptions = 5;
   int32 orderbook_subscriptions = 6;
+  // Derived from historical_data: the 1d row's days. Read historical_data for
+  // the depth of each interval.
   int32 historical_data_days = 7;
+  // Derived from historical_data: the intervals it grants.
   repeated string historical_data_intervals = 8;
+  // Most GTC orders a trading account may hold in an active status at once.
+  // The same for every account; not a plan entitlement.
+  int32 gtc_active_orders = 9;
+  // Different symbols the key may place orders in per quota day.
+  int32 distinct_symbols_per_day = 10;
+  // Different symbols the key may take quotes for over a rolling 30 days.
+  int32 quote_symbols_30d = 11;
+  // As quote_symbols_30d, for order books.
+  int32 orderbook_symbols_30d = 12;
+  // The intervals GetHistorical serves, each with its own depth of history in
+  // trading days. An interval with no row is not granted.
+  repeated HistoricalDataLimit historical_data = 13;
+  // Whole minutes a quote subscription must stay subscribed before it can be
+  // unsubscribed.
+  int32 quote_cooling_period_minutes = 14;
+  // As quote_cooling_period_minutes, for order book subscriptions.
+  int32 orderbook_cooling_period_minutes = 15;
+}
+
+// One interval a plan grants for GetHistorical, and how many trading days of
+// history it reaches back. days is -1 for no limit.
+message HistoricalDataLimit {
+  string interval = 1;
+  int32 days = 2;
 }
 
 // ===========================================================================
 // Enums
 // ===========================================================================
 
-// Markets Capri reports. 1-10 are the markets skye names for trading; 11-13
-// arrive only on the market-data feed, which publishes segments skye has no
-// order flow for.
+// Markets the API reports. 1-10 are trading markets; 11-13 arrive only on the
+// market-data feed, which publishes segments that have no order flow.
 //
-// Three feed codes are the same market skye names differently and map onto the
-// existing members rather than gaining their own: FSQ is MARKET_FSR, IOPT is
-// MARKET_IOM, SOPT is MARKET_SOM. A client therefore sees one name per market
+// Three feed codes name an existing trading market and map onto its member
+// rather than gaining their own: FSQ is MARKET_FSR, IOPT is MARKET_IOM, SOPT is
+// MARKET_SOM. A client therefore sees one name per market
 // whether the frame came from a quote or an execution.
 enum Market {
   MARKET_UNSPECIFIED = 0;
@@ -193,6 +221,11 @@ enum OrderStatus {
   ORDER_STATUS_ERROR = 6;
   ORDER_STATUS_CANCELLED = 7;
   ORDER_STATUS_REJECTED = 8;
+  // GTC orders only.
+  ORDER_STATUS_SCHEDULED = 9;
+  ORDER_STATUS_SKIPPED = 10;
+  ORDER_STATUS_TERMINATED = 11;
+  ORDER_STATUS_EXPIRED = 12;
 }
 
 enum SessionStatus {
@@ -239,6 +272,8 @@ message CancelOrderRequest {
   string broker_order_id = 3;
   string exchange_order_id = 4;
   string pin = 5;
+  // Cancels a GTC order. Required for one not at PSX today (SCHEDULED, SKIPPED).
+  string gtc_order_id = 6;
 }
 
 message CancelOrderResponse {}
@@ -255,6 +290,8 @@ message ListOrdersRequest {
   string date_to = 9;
   int32 offset = 10;
   int32 count = 11;
+  // Lists GTC orders, one row per GTC order, instead of orders sent to PSX.
+  bool gtc = 12;
 }
 
 message ListOrdersResponse {
@@ -283,6 +320,7 @@ message Order {
   reserved 16;
   google.protobuf.Timestamp created_at = 17;
   google.protobuf.Timestamp updated_at = 18;
+  string gtc_order_id = 19;
 }
 
 message OrderFill {
@@ -316,6 +354,7 @@ message OrderExecution {
   string message = 18;
   reserved 19, 20;
   google.protobuf.Timestamp timestamp = 21;
+  string gtc_order_id = 22;
 }
 
 // ===========================================================================
@@ -404,7 +443,7 @@ message SymbolRef {
   string symbol = 2;
 }
 
-// Why one symbol of a subscribe request was refused. The rest of the request
+// Why one symbol of a subscribe or unsubscribe request was refused. The rest of the request
 // still applies: subscriptions are resolved per symbol, never all-or-nothing.
 enum SubscriptionRejectReason {
   SUBSCRIPTION_REJECT_REASON_UNSPECIFIED = 0;
@@ -414,6 +453,10 @@ enum SubscriptionRejectReason {
   SUBSCRIPTION_REJECT_REASON_INVALID_SYMBOL = 2;
   // The market publishes nothing on this stream — indices have no order book.
   SUBSCRIPTION_REJECT_REASON_UNSUPPORTED_MARKET = 3;
+  // Unsubscribe only: the symbol was subscribed less than the plan's cooling
+  // period for its stream (quote_cooling_period_minutes or
+  // orderbook_cooling_period_minutes) ago and stays subscribed.
+  SUBSCRIPTION_REJECT_REASON_COOLING_PERIOD = 4;
 }
 
 message SubscriptionRejection {
