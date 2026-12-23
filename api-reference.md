@@ -748,6 +748,7 @@ Application close codes (4000–4999) and standard codes tell you why the socket
 |---|---|---|
 | `1000` | `NORMAL` | Clean close |
 | `1001` | `GOING_AWAY` | Server draining for maintenance — reconnect |
+| `1001` | `PING_TIMEOUT` | Client did not answer the server's pings in time — reconnect |
 | `1011` | `INTERNAL` | Unexpected server error — reconnect with backoff |
 | `4000` | `PROTOCOL_ERROR` | Text frame or reused `request_id` |
 | `4001` | `UNAUTHENTICATED` | Verification failed during OTP completion |

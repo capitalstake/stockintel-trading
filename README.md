@@ -12,6 +12,7 @@ The StockIntel Trading API lets programmatic clients place and cancel orders (in
 ## Documentation
 
 - [Getting started](getting-started.md): obtain a token and establish a session.
+- [Python quickstart](quickstart-python.md): place a sandbox order with the `stockintel` package.
 - [API reference](api-reference.md): commands, delivery behavior, quotas, and errors.
 - [Protobuf guide](protobuf.md): compile the downloadable [schema](capri.proto).
 - [Reference client](https://github.com/capitalstake/stockintel-trading-client): executable Python terminal client for exploring the API.
