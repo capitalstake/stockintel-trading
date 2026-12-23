@@ -10,6 +10,8 @@ Sandbox tokens start with `si_sb_`; live tokens start with `si_lv_`. Store the t
 
 Compile [capri.proto](capri.proto) using the [protobuf guide](protobuf.md), or use the executable [reference client](https://github.com/capitalstake/stockintel-trading-client).
 
+In Node.js, the `stockintel` package does all of this for you: see the [Node.js quickstart](quickstart-node.md).
+
 Use a WebSocket library that supports custom upgrade headers and native control-frame keepalive. Browser WebSocket constructors cannot supply the required Authorization header.
 
 ```http

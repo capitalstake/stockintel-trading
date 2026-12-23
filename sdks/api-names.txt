@@ -1,0 +1,97 @@
+# Public names both packages export. One per line: kind | neutral | python | node
+# Blank lines and lines starting with # are ignored. Split each line on "|" and trim.
+#   function: module.function or Class.method
+#   option:   function:keyword
+#   error:    error class
+#   field:    Class.attribute
+#   status:   an order status string (the same in both languages)
+
+function | connect | connect | connect
+function | submit code | Client.submit_code | Client.submitCode
+function | place order | Client.place_order | Client.placeOrder
+function | cancel order | Client.cancel_order | Client.cancelOrder
+function | list orders | Client.list_orders | Client.listOrders
+function | get account | Client.get_account | Client.getAccount
+function | outside updates | Client.outside_updates | Client.outsideUpdates
+function | summary | Client.summary | Client.summary
+function | close | Client.close | Client.close
+function | updates | Order.updates | Order.updates
+
+option | url | connect:url | connect:url
+option | timeout | connect:timeout | connect:timeout
+option | account | connect:account | connect:account
+option | interactive | connect:interactive | connect:interactive
+option | quiet | connect:quiet | connect:quiet
+option | price | Client.place_order:price | Client.placeOrder:price
+option | pin | Client.place_order:pin | Client.placeOrder:pin
+option | type | Client.place_order:type | Client.placeOrder:type
+option | market | Client.place_order:market | Client.placeOrder:market
+option | gtc | Client.place_order:gtc | Client.placeOrder:gtc
+option | pin | Client.cancel_order:pin | Client.cancelOrder:pin
+
+error | stock intel error | StockIntelError | StockIntelError
+error | connect timeout | ConnectTimeout | ConnectTimeout
+error | code required | CodeRequired | CodeRequired
+error | invalid code | InvalidCode | InvalidCode
+error | api error | ApiError | ApiError
+error | access denied | AccessDenied | AccessDenied
+error | limit reached | LimitReached | LimitReached
+error | order not confirmed | OrderNotConfirmed | OrderNotConfirmed
+error | connection lost | ConnectionLost | ConnectionLost
+error | choose account | ChooseAccount | ChooseAccount
+
+field | client environment | Client.environment | Client.environment
+field | client account | Client.account | Client.account
+field | client quotas | Client.quotas | Client.quotas
+field | order status | Order.status | Order.status
+field | order filled | Order.filled | Order.filled
+field | order broker order id | Order.broker_order_id | Order.brokerOrderId
+field | order exchange order id | Order.exchange_order_id | Order.exchangeOrderId
+field | order gtc order id | Order.gtc_order_id | Order.gtcOrderId
+field | update status | Update.status | Update.status
+field | update filled | Update.filled | Update.filled
+field | update remaining | Update.remaining | Update.remaining
+field | update message | Update.message | Update.message
+field | update symbol | Update.symbol | Update.symbol
+field | update broker order id | Update.broker_order_id | Update.brokerOrderId
+field | update exchange order id | Update.exchange_order_id | Update.exchangeOrderId
+field | update gtc order id | Update.gtc_order_id | Update.gtcOrderId
+field | update outside | Update.outside | Update.outside
+field | order info symbol | OrderInfo.symbol | OrderInfo.symbol
+field | order info side | OrderInfo.side | OrderInfo.side
+field | order info quantity | OrderInfo.quantity | OrderInfo.quantity
+field | order info price | OrderInfo.price | OrderInfo.price
+field | order info filled | OrderInfo.filled | OrderInfo.filled
+field | order info status | OrderInfo.status | OrderInfo.status
+field | order info type | OrderInfo.type | OrderInfo.type
+field | order info gtc | OrderInfo.gtc | OrderInfo.gtc
+field | order info broker order id | OrderInfo.broker_order_id | OrderInfo.brokerOrderId
+field | order info exchange order id | OrderInfo.exchange_order_id | OrderInfo.exchangeOrderId
+field | order info gtc order id | OrderInfo.gtc_order_id | OrderInfo.gtcOrderId
+field | account balance | AccountFigures.balance | AccountFigures.balance
+field | account buying power | AccountFigures.buying_power | AccountFigures.buyingPower
+field | account positions | AccountFigures.positions | AccountFigures.positions
+field | account last updated | AccountFigures.last_updated | AccountFigures.lastUpdated
+field | position symbol | Position.symbol | Position.symbol
+field | position quantity | Position.quantity | Position.quantity
+field | position average price | Position.average_price | Position.averagePrice
+field | position market value | Position.market_value | Position.marketValue
+field | api error code | ApiError.code | ApiError.code
+field | api error reason | ApiError.reason | ApiError.reason
+field | limit reached retry after | LimitReached.retry_after | LimitReached.retryAfter
+field | code required client | CodeRequired.client | CodeRequired.client
+field | connection lost why | ConnectionLost.why | ConnectionLost.why
+field | choose account accounts | ChooseAccount.accounts | ChooseAccount.accounts
+
+status | submitted | submitted | submitted
+status | queued | queued | queued
+status | partially filled | partially filled | partially filled
+status | filled | filled | filled
+status | cancelled | cancelled | cancelled
+status | rejected | rejected | rejected
+status | error | error | error
+status | scheduled | scheduled | scheduled
+status | skipped | skipped | skipped
+status | terminated | terminated | terminated
+status | expired | expired | expired
+status | unknown | unknown | unknown
