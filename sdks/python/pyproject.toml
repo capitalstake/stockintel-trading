@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]  # PEP 639 license expression
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stockintel"
+dynamic = ["version"]  # from stockintel.__version__
+description = "Python package for the StockIntel Trading API"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "websockets>=17",
+    "protobuf>=7.35.1,<8",  # the generated capri_pb2.py needs at least the protoc version that made it
+    "tzdata; sys_platform == 'win32'",  # Windows has no system time zone data
+]
+
+[project.urls]
+Homepage = "https://github.com/capitalstake/stockintel-trading"
+Documentation = "https://github.com/capitalstake/stockintel-trading#documentation"
+Source = "https://github.com/capitalstake/stockintel-trading/tree/main/sdks/python"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools.dynamic]
+version = {attr = "stockintel.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
